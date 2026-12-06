@@ -45,6 +45,7 @@
 #include "World.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
+#include <array>
 #include <boost/thread/thread.hpp>
 #include <cstdlib>
 #include <ctime>
@@ -733,6 +734,7 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             uint32 guid;
             uint8 rClass;
             uint8 rRace;
+            uint8 level;
             uint32 accountId;
         };
         std::vector<CharacterInfo> allCharacters;
@@ -751,6 +753,7 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
                 Field* fields = result->Fetch();
                 CharacterInfo info;
                 info.guid = fields[0].Get<uint32>();
+                info.level = fields[2].Get<uint8>();
                 info.rRace = fields[3].Get<uint8>();
                 info.rClass = fields[4].Get<uint8>();
                 info.accountId = accountId;
@@ -773,6 +776,62 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             else
                 hordeChars.push_back(charInfo);
         }
+
+        // FORK-PATCH(class-balanced-login): the shuffle alone gives classes in proportion to the pool, so a small
+        // population comes out lopsided. Each faction list is reordered to take the class with the fewest bots online
+        // next, and within a class the character closest to the highest online player's level first.
+        uint32 targetLevel = 0;
+        for (Player* player : players)
+            if (player && !player->IsGameMaster())
+                targetLevel = std::max<uint32>(targetLevel, player->GetLevel());
+
+        auto balanceByClass = [&](std::vector<CharacterInfo>& chars, bool alliance)
+        {
+            std::array<uint32, MAX_CLASSES> online{};
+            for (uint32 guid : currentBots)
+            {
+                CharacterCacheEntry const* entry =
+                    sCharacterCache->GetCharacterCacheByGuid(ObjectGuid::Create<HighGuid::Player>(guid));
+                if (entry && entry->Class < MAX_CLASSES && IsAlliance(entry->Race) == alliance)
+                    ++online[entry->Class];
+            }
+
+            std::array<std::vector<CharacterInfo>, MAX_CLASSES> byClass;
+            for (auto const& charInfo : chars)
+            {
+                if (charInfo.rClass >= MAX_CLASSES || currentBots.contains(charInfo.guid) ||
+                    (sPlayerbotAIConfig.DisableDeathKnightLogin && charInfo.rClass == CLASS_DEATH_KNIGHT))
+                    continue;
+                byClass[charInfo.rClass].push_back(charInfo);
+            }
+
+            if (targetLevel)
+            {
+                auto distance = [targetLevel](CharacterInfo const& info)
+                { return std::abs(int32(info.level) - int32(targetLevel)); };
+                for (auto& bucket : byClass)
+                    std::stable_sort(bucket.begin(), bucket.end(), [&](CharacterInfo const& a, CharacterInfo const& b)
+                                     { return distance(a) < distance(b); });
+            }
+
+            std::array<std::size_t, MAX_CLASSES> next{};
+            std::vector<CharacterInfo> ordered;
+            ordered.reserve(chars.size());
+            while (true)
+            {
+                int8 pick = -1;
+                for (uint8 cls = 0; cls < MAX_CLASSES; ++cls)
+                    if (next[cls] < byClass[cls].size() && (pick < 0 || online[cls] < online[pick]))
+                        pick = cls;
+                if (pick < 0)
+                    break;
+                ordered.push_back(byClass[pick][next[pick]++]);
+                ++online[pick];
+            }
+            chars = std::move(ordered);
+        };
+        balanceByClass(allianceChars, true);
+        balanceByClass(hordeChars, false);
 
         // Lambda to handle bot login logic
         auto tryLoginBot = [&](CharacterInfo const& charInfo) -> bool

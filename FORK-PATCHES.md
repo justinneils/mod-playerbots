@@ -425,6 +425,37 @@ test and drop this patch.
 
 ---
 
+## `class-balanced-login`
+
+**File:** `src/Bot/RandomPlayerbotMgr.cpp`, in `RandomPlayerbotMgr::AddRandomBots`, after the
+characters are split by faction. `CharacterInfo` also gains a `level` field, read from
+`CHAR_SEL_ACCOUNT_INFO_CHARS`'s third column.
+
+**Upstream:**
+
+```cpp
+// Shuffle for class balance
+std::shuffle(allCharacters.begin(), allCharacters.end(), rng);
+// ...split into allianceChars / hordeChars, then log in from the front of each list
+```
+
+**Here:** the same shuffle and split, then `balanceByClass(allianceChars, true)` and
+`balanceByClass(hordeChars, false)` reorder each list. The next character always comes from the
+class with the fewest bots online on that faction, counting bots already in `currentBots`. Within a
+class, the character closest to the highest online real (non-GM) player's level comes first, and
+the shuffle breaks ties. Characters already logged in, and death knights when
+`DisableDeathKnightLogin` is on, are dropped from the list up front.
+
+**Why:** the shuffle gives classes in proportion to the account pool, which is fine for 500 bots
+but lopsided for a raid-sized population (Justin runs 75: 35 on his side, 40 against). The level
+preference means fewer bots need re-levelling by mod-partybots'
+`PartyBotsRandomPopulation.cpp` (level band around the player, faction split relative to the
+player), which works alongside this patch.
+
+**If upstream adds class-balanced selection,** drop this patch.
+
+---
+
 ## Not catalogued here
 
 Six local commits predate this file and are not documented above (`git log --oneline
